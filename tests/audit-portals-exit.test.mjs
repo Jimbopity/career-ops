@@ -21,6 +21,7 @@ function runAudit(argsFor, preloadBody = '') {
   const dir = mkdtempSync(join(tmpdir(), 'audit-portals-exit-'));
   try {
     const portals = join(dir, 'portals.yml');
+    writeFileSync(join(dir, '.env'), '');
     writeFileSync(portals, `tracked_companies:
   - name: Fictional Employer
     careers_url: https://job-boards.greenhouse.io/fictional-employer

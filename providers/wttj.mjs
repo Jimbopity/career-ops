@@ -42,7 +42,7 @@
 
 const ENV_URL = 'https://www.welcometothejungle.com/api/env';
 const SITE_ORIGIN = 'https://www.welcometothejungle.com';
-const INDEX = 'wttj_jobs_production_en';
+const INDEX_PREFIX = 'wttj_jobs_production_';
 const DEFAULT_MAX_HITS = 100;
 const MAX_HITS_CAP = 200;
 // An unfiltered keyword query matches a large slice of a global board — "product
@@ -114,8 +114,9 @@ export function parseEnvPayload(text) {
  * @param {any} h
  * @returns {{ title: string, url: string, company: string, location: string, postedAt?: number, salary?: {min: number, max: number, currency: string} } | null}
  */
-export function normalizeWttjHit(h) {
+export function normalizeWttjHit(h, locale = 'en') {
   if (!h || typeof h !== 'object') return null;
+  const pathLocale = locale === 'fr' ? 'fr' : 'en';
   const title = typeof h.name === 'string' ? h.name.trim() : '';
   const slug = typeof h.slug === 'string' ? h.slug.trim() : '';
   const orgSlug = typeof h.organization?.slug === 'string' ? h.organization.slug.trim() : '';
@@ -123,7 +124,7 @@ export function normalizeWttjHit(h) {
   // Slugs feed straight into a URL path — keep them to safe path characters.
   if (!/^[a-z0-9_-]+$/i.test(slug) || !/^[a-z0-9_-]+$/i.test(orgSlug)) return null;
 
-  const url = `${SITE_ORIGIN}/en/companies/${orgSlug}/jobs/${slug}`;
+  const url = `${SITE_ORIGIN}/${pathLocale}/companies/${orgSlug}/jobs/${slug}`;
   const company =
     typeof h.organization?.name === 'string' && h.organization.name.trim()
       ? h.organization.name.trim()
@@ -136,8 +137,29 @@ export function normalizeWttjHit(h) {
   if (h.remote === 'fulltime') parts.push('Remote');
   const location = parts.join(', ');
 
-  /** @type {{ title: string, url: string, company: string, location: string, postedAt?: number, salary?: {min: number, max: number, currency: string} }} */
+  /** @type {{ title: string, url: string, company: string, location: string, description?: string, language?: string, postedAt?: number, salary?: {min: number, max: number, currency: string} }} */
   const job = { title, url, company, location };
+
+  // Use the description-like fields already present in the search index.
+  const descriptionParts = [];
+  if (typeof h.summary === 'string' && h.summary.trim()) {
+    descriptionParts.push(h.summary.trim());
+  }
+  if (Array.isArray(h.key_missions)) {
+    const missions = h.key_missions
+      .filter((mission) => typeof mission === 'string' && mission.trim())
+      .map((mission) => `- ${mission.trim()}`);
+    if (missions.length) descriptionParts.push(missions.join('\n'));
+  }
+  if (typeof h.profile === 'string' && h.profile.trim()) {
+    descriptionParts.push(h.profile.trim());
+  }
+  const description = descriptionParts.join('\n\n').slice(0, 12000).trim();
+  if (description) job.description = description;
+
+  if (typeof h.language === 'string' && h.language.trim()) {
+    job.language = h.language.trim();
+  }
 
   const ts = h.published_at_timestamp;
   if (Number.isFinite(ts) && ts > 0) job.postedAt = ts * 1000;
@@ -162,6 +184,10 @@ export function normalizeWttjHit(h) {
 /** Resolve config: queries and/or an Algolia filter expression, + per-query hit cap. */
 function resolveConfig(entry) {
   const cfg = entry?.wttj && typeof entry.wttj === 'object' ? entry.wttj : {};
+  const locale = typeof cfg.locale === 'string' ? cfg.locale.trim().toLowerCase() : 'en';
+  if (locale !== 'en' && locale !== 'fr') {
+    throw new Error(`wttj: unsupported locale "${locale}" — use "en" or "fr"`);
+  }
   const queries = Array.isArray(cfg.queries)
     ? cfg.queries.filter((q) => typeof q === 'string' && q.trim()).map((q) => q.trim())
     : [];
@@ -181,7 +207,7 @@ function resolveConfig(entry) {
   const cap = filters ? FILTERED_MAX_HITS_CAP : MAX_HITS_CAP;
   const maxHits =
     Number.isInteger(cfg.max_hits) && cfg.max_hits > 0 ? Math.min(cfg.max_hits, cap) : DEFAULT_MAX_HITS;
-  return { queries: effectiveQueries, filters, maxHits };
+  return { queries: effectiveQueries, filters, maxHits, locale };
 }
 
 /** @type {Provider} */
@@ -193,7 +219,7 @@ export default {
   },
 
   async fetch(entry, ctx) {
-    const { queries, filters, maxHits } = resolveConfig(entry);
+    const { queries, filters, maxHits, locale } = resolveConfig(entry);
 
     // 1. Fresh Algolia credentials from the site's public env endpoint.
     const envText = await ctx.fetchText(assertHost(ENV_URL, 'www.welcometothejungle.com', 'env'), {
@@ -206,7 +232,7 @@ export default {
     const byUrl = new Map();
     for (const query of queries) {
       const url = assertHost(
-        `https://${algoliaHost}/1/indexes/${INDEX}/query`,
+        `https://${algoliaHost}/1/indexes/${INDEX_PREFIX}${locale}/query`,
         algoliaHost,
         'algolia',
       );
@@ -214,7 +240,7 @@ export default {
         query,
         hitsPerPage: String(maxHits),
         attributesToRetrieve:
-          'name,slug,organization,offices,remote,published_at_timestamp,salary_yearly_minimum,salary_maximum,salary_period,salary_currency',
+          'name,slug,organization,offices,remote,published_at_timestamp,salary_yearly_minimum,salary_maximum,salary_period,salary_currency,summary,key_missions,profile,language',
       });
       // Algolia parses `filters` as a filter expression against the index's
       // faceted attributes; it never reaches a URL or host, so the assertHost
@@ -240,7 +266,7 @@ export default {
         );
       }
       for (const h of json.hits) {
-        const job = normalizeWttjHit(h);
+        const job = normalizeWttjHit(h, locale);
         if (job && !byUrl.has(job.url)) byUrl.set(job.url, job);
       }
     }

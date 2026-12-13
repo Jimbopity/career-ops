@@ -16,6 +16,8 @@ import { isMainModule } from "../../lib/is-main-module.mjs";
 import { scheduledRunnerResourcePath, scheduledStorePath } from "../src/lib/scheduled-runner-path.mjs";
 import { getCareerOpsRoot } from "../../path-resolver.mjs";
 import { pollLinkedInInbox } from "../../lib/linkedin-auto.mjs";
+import { pollIndeedInbox } from "../../lib/indeed-auto.mjs";
+import { pollApecInbox } from "../../lib/apec-auto.mjs";
 import { getProfilePath } from "../src/lib/core/profile-path.mjs";
 import { scanFailureMessage } from "../src/lib/scheduled-scan-error.mjs";
 
@@ -162,15 +164,25 @@ function writeJobPortals(root, job) {
   base.title_filter = {
     ...(base.title_filter || {}),
     positive: positive.length ? positive : fallbackPositive,
-    negative: Array.isArray(filters.negative) ? filters.negative : [],
+    negative: Array.isArray(filters.negative) && filters.negative.length
+      ? filters.negative
+      : (base.title_filter?.negative || []),
   };
   if (base.title_filter_full) base.title_filter_full = { ...base.title_filter_full, ...base.title_filter };
   base.location_filter = {
     ...(base.location_filter || {}),
-    allow: Array.isArray(filters.allow) ? filters.allow : [],
-    block: Array.isArray(filters.block) ? filters.block : [],
-    block_hard: Array.isArray(filters.blockHard) ? filters.blockHard : [],
-    always_allow: Array.isArray(filters.alwaysAllow) ? filters.alwaysAllow : [],
+    allow: Array.isArray(filters.allow) && filters.allow.length
+      ? filters.allow
+      : (base.location_filter?.allow || []),
+    block: Array.isArray(filters.block) && filters.block.length
+      ? filters.block
+      : (base.location_filter?.block || []),
+    block_hard: Array.isArray(filters.blockHard) && filters.blockHard.length
+      ? filters.blockHard
+      : (base.location_filter?.block_hard || []),
+    always_allow: Array.isArray(filters.alwaysAllow) && filters.alwaysAllow.length
+      ? filters.alwaysAllow
+      : (base.location_filter?.always_allow || []),
   };
 
   const tempDir = path.join(root, "data", "tmp");
@@ -312,6 +324,20 @@ async function main() {
           });
         } catch (error) {
           process.stderr.write(`linkedin inbox: ${error instanceof Error ? error.message : String(error)}\n`);
+        }
+        try {
+          await pollIndeedInbox(root, {
+            log: (line) => process.stderr.write(`${line}\n`),
+          });
+        } catch (error) {
+          process.stderr.write(`indeed inbox: ${error instanceof Error ? error.message : String(error)}\n`);
+        }
+        try {
+          await pollApecInbox(root, {
+            log: (line) => process.stderr.write(`${line}\n`),
+          });
+        } catch (error) {
+          process.stderr.write(`apec inbox: ${error instanceof Error ? error.message : String(error)}\n`);
         }
       }
       let claim;

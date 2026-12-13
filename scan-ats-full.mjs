@@ -536,13 +536,13 @@ export function parseArgs(argv) {
   // cutoff in the FUTURE so nothing was ever eligible, which reads exactly like
   // "no new postings"; `--since 1e400` became Infinity → an -Infinity cutoff,
   // i.e. no window at all. Only the DEFAULT stays local: absent --since means
-  // 3 days here, where scan.mjs means no bound.
+  // 90 days here, where scan.mjs means no bound.
   const sinceArg = parseSinceDays(args);
   if (sinceArg.error) {
     console.error(`Error: ${sinceArg.error}`);
     process.exit(1);
   }
-  const sinceDays = sinceArg.days ?? 3;
+  const sinceDays = sinceArg.days ?? 90;
   // The same rule --since follows (#2498): a malformed operand is an error,
   // never a silent default. `Number(...) || Infinity` turned `--limit abc`,
   // `--limit 0`, a typo like `--limit 1O`, and a bare `--limit` into an
@@ -1658,7 +1658,40 @@ async function main() {
   let totalErrors = cc.totalErrors || 0;
   let totalRetiredBoardsSkipped = cc.totalRetiredBoardsSkipped || 0;
   let droppedNoDate = cc.droppedNoDate || 0;
+  let droppedStale = cc.droppedStale || 0;
+  let droppedTitle = cc.droppedTitle || 0;
+  let droppedLocation = cc.droppedLocation || 0;
+  const workplacePolicyRejectReasons = { ...(cc.workplacePolicyRejectReasons || {}) };
+  const locationRejectSamples = [];
+  const locationRejectCountsByCompany = new Map();
   let droppedContent = cc.droppedContent || 0;
+  let droppedDuplicate = cc.droppedDuplicate || 0;
+  let listingBoardsSkipped = cc.listingBoardsSkipped || 0;
+  let listingPostingsDroppedStale = cc.listingPostingsDroppedStale || 0;
+  let listingPostingsDroppedTitle = cc.listingPostingsDroppedTitle || 0;
+  const titleRejectSamples = [];
+  const titleRejectCountsByCompany = new Map();
+  const staleRejectSamples = [];
+  const staleRejectCountsByCompany = new Map();
+  const recordStaleReject = (job, sourceName, companySlug, stage) => {
+    const sampleCompany = companySlug || job.company || 'unknown';
+    const companyCount = staleRejectCountsByCompany.get(sampleCompany) || 0;
+    if (staleRejectSamples.length >= 30 || companyCount >= 2) return;
+    const timestamp = Number(job.postedAt);
+    staleRejectSamples.push({
+      title: job.title || null,
+      company: job.company || companySlug,
+      location: job.location || null,
+      source: sourceName,
+      postedAt: job.postedAt ?? null,
+      postedAtType: typeof job.postedAt,
+      ageDays: Number.isFinite(timestamp)
+        ? Math.round((Date.now() - timestamp) / 86_400_000 * 10) / 10
+        : null,
+      rejectionStage: stage,
+    });
+    staleRejectCountsByCompany.set(sampleCompany, companyCount + 1);
+  };
   let capHit = false;
   // Aggregated from providers/workday.mjs's jobs.workdayNoDateSkip tag — see
   // there for why this is a counter instead of a per-company console.error
@@ -1725,6 +1758,18 @@ async function main() {
           datasetStatus,
           postingsKept: partial.length,
           postingsDroppedNoDate: droppedNoDate,
+          postingsDroppedStale: droppedStale,
+          postingsDroppedTitle: droppedTitle,
+          titleRejectSamples,
+          staleRejectSamples,
+          postingsDroppedLocation: droppedLocation,
+          workplacePolicyRejectReasons,
+          locationRejectSamples,
+          postingsDroppedContent: droppedContent,
+          postingsDroppedDuplicate: droppedDuplicate,
+          listingBoardsSkipped,
+          listingPostingsDroppedStale,
+          listingPostingsDroppedTitle,
           unreachableBoards: totalErrors + curErrors,
           domainFilterActive: Boolean(domainFilter),
           domainGatedBoards,
@@ -1740,7 +1785,10 @@ async function main() {
 
   const snapshotCounters = () => ({
     totalCompaniesScanned, totalErrors, totalRetiredBoardsSkipped,
-    droppedNoDate, droppedContent,
+    droppedNoDate, droppedStale, droppedTitle, droppedLocation,
+    workplacePolicyRejectReasons,
+    droppedContent, droppedDuplicate,
+    listingBoardsSkipped, listingPostingsDroppedStale, listingPostingsDroppedTitle,
     noDateSkipCompanies, noDateSkipJobs, cappedBoards,
     domainGatedBoards, domainGatedPostings,
   });
@@ -1768,7 +1816,11 @@ async function main() {
       // dropped by default (a reverse scan targets *fresh* roles) but
       // COUNTED so callers see the gap; --include-undated keeps them, marked.
       let dateClass = classifyPostingDate(job, cutoff);
-      if (dateClass === 'stale') continue;
+      if (dateClass === 'stale') {
+        recordStaleReject(job, sourceName, companySlug, 'initial');
+        droppedStale++;
+        continue;
+      }
       // Providers whose list pages carry no date (icims) get one shot at dating
       // the posting from its detail page — but only after the cheap title and
       // location filters pass, so a 10k-tenant sweep never pays a detail-page
@@ -1787,16 +1839,57 @@ async function main() {
         if (!shouldContinue()) return;
         dateClass = classifyPostingDate(job, cutoff);
       }
-      if (dateClass === 'stale') continue;
+      if (dateClass === 'stale') {
+        recordStaleReject(job, sourceName, companySlug, 'after-enrichment');
+        droppedStale++;
+        continue;
+      }
       if (dateClass === 'undated' && !opts.includeUndated) { droppedNoDate++; continue; }
-      if (!titleFilter(job.title, companySlug)) continue;
+      if (!titleFilter(job.title, companySlug)) {
+        droppedTitle++;
+        const sampleCompany = companySlug || job.company || 'unknown';
+        const companySampleCount = titleRejectCountsByCompany.get(sampleCompany) || 0;
+        if (titleRejectSamples.length < 50 && companySampleCount < 2) {
+          titleRejectSamples.push({
+            title: job.title || null,
+            company: job.company || companySlug,
+            location: job.location || null,
+            source: sourceName,
+          });
+          titleRejectCountsByCompany.set(sampleCompany, companySampleCount + 1);
+        }
+        continue;
+      }
       // job.url is passed so the location filter can fall back to the URL's own
       // location segment when the provider reports a rolled-up "N Locations" string;
       // job.title so a title-stated remote role survives a city-only location.
-      if (!locationFilter(job.location, job.url, job.title, job)) continue;
+      if (!locationFilter(job.location, job.url, job.title, job)) {
+         droppedLocation++;
+         const policyResult = locationFilter.workplacePolicyResult?.(
+            job.location, job.url, job.title, job
+         );
+         if (policyResult && !policyResult.eligible) {
+            const reason = policyResult.reason || 'unknown';
+            workplacePolicyRejectReasons[reason] =
+               (workplacePolicyRejectReasons[reason] || 0) + 1;
+            const sampleCompany = companySlug || job.company || 'unknown';
+            const companyCount = locationRejectCountsByCompany.get(sampleCompany) || 0;
+            if (locationRejectSamples.length < 30 && companyCount < 2) {
+               locationRejectSamples.push({
+                  title: job.title || null,
+                  company: job.company || sampleCompany,
+                  location: job.location || null,
+                  source: sourceName,
+                  reason,
+               });
+               locationRejectCountsByCompany.set(sampleCompany, companyCount + 1);
+            }
+         }
+         continue;
+       }
       if (!contentFilter(job.description, matchedTitleKeywords(job.title, fullTitleFilterConfig))) { droppedContent++; continue; }
       const dedupToken = dedupTokenFor(job, provider);
-      if (seenUrls.has(dedupToken)) continue;
+      if (seenUrls.has(dedupToken)) { droppedDuplicate++; continue; }
       seenUrls.add(dedupToken); // intra-scan dedup
       keepAndMaybeEmit(job, `${sourceName}-full`, newOffers, blacklist, opts);
     }
@@ -1909,6 +2002,16 @@ async function main() {
           if (typeof source.provider.fetchListing === 'function') {
             const listing = await source.provider.fetchListing(entry, sourceCtx);
             if (!listingMayMatch(listing, { cutoff, titleFilter, companySlug: entry.name })) {
+              listingBoardsSkipped++;
+              for (const listedJob of listing) {
+                if (!listedJob.url || !listedJob.title) continue;
+                const listedDateClass = classifyPostingDate(listedJob, cutoff);
+                if (listedDateClass === 'stale') {
+                  listingPostingsDroppedStale++;
+                } else if (listedDateClass !== 'undated' || opts.includeUndated) {
+                  listingPostingsDroppedTitle++;
+                }
+              }
               if (!opts.includeUndated) droppedNoDate += undatedInListing(listing, cutoff);
               recordBoardResult(deadBoards, name, deadBoard, 200);
               consecutiveResolverFailures = 0;
@@ -2242,6 +2345,17 @@ async function main() {
       datasetStatus,
       postingsKept: offers.length,
       postingsDroppedNoDate: droppedNoDate,
+      postingsDroppedStale: droppedStale,
+      postingsDroppedTitle: droppedTitle,
+      titleRejectSamples,
+      staleRejectSamples,
+      postingsDroppedLocation: droppedLocation,
+      workplacePolicyRejectReasons,
+      locationRejectSamples,
+      postingsDroppedDuplicate: droppedDuplicate,
+      listingBoardsSkipped,
+      listingPostingsDroppedStale,
+      listingPostingsDroppedTitle,
       postingsFilteredBlacklist: blacklistResult.filteredBlacklist,
       postingsAnnotatedBlacklisted: blacklistResult.annotatedBlacklisted,
       postingsDroppedContent: droppedContent,

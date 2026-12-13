@@ -797,6 +797,7 @@ export function buildLocationFilter(locationFilter) {
   // location tiers. Arbitrary caller-provided filters have no such capability.
   return Object.assign(filter, {
     workplacePolicyOnly: (location, url, title, offer) => workplacePolicy(location, title, offer).eligible,
+    workplacePolicyResult: (location, url, title, offer) => workplacePolicy(location, title, offer),
   });
 }
 

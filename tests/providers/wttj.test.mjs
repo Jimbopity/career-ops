@@ -112,6 +112,30 @@ try {
     fail(`normalizeWttjHit() location = ${JSON.stringify(j1 && j1.location)}`);
   }
 
+  const frenchJob = normalizeWttjHit({
+    ...fullHit,
+    name: 'Customer Success Manager',
+    slug: 'customer-success-manager-fr',
+    summary: 'Own a portfolio of customers and drive adoption.',
+    key_missions: ['Manage renewals.', 'Support product adoption.'],
+    profile: 'Experience in SaaS customer success.',
+    language: 'fr',
+    remote: 'partial',
+  }, 'fr');
+  if (
+    frenchJob &&
+    frenchJob.url === 'https://www.welcometothejungle.com/fr/companies/example-sas/jobs/customer-success-manager-fr' &&
+    frenchJob.language === 'fr' &&
+    frenchJob.description.includes('Own a portfolio of customers') &&
+    frenchJob.description.includes('- Manage renewals.') &&
+    frenchJob.description.includes('Experience in SaaS customer success.') &&
+    frenchJob.location === 'Paris, France'
+  ) {
+    pass('normalizeWttjHit() supports French URLs, advert language and description fields without treating partial remote as fully remote');
+  } else {
+    fail(`normalizeWttjHit() French job = ${JSON.stringify(frenchJob)}`);
+  }
+
   if (j1 && j1.postedAt === 1751500800000) {
     pass('normalizeWttjHit() converts published_at_timestamp epoch-seconds to ms');
   } else {
@@ -185,6 +209,7 @@ try {
             query: params.get('query'),
             hitsPerPage: params.get('hitsPerPage'),
             filters: params.get('filters'),
+            attributesToRetrieve: params.get('attributesToRetrieve'),
           };
           jsonCalls.push(call);
           return hitsFor(call);
@@ -208,6 +233,31 @@ try {
     fail(`wttj.fetch(): ${happyJobs.length} jobs from ${happy.jsonCalls.length} queries`);
   }
 
+  const frenchFetch = mkCtx(ENV_OK, () => ({
+    hits: [{
+      ...mkHit('job-fr', 'Customer Success Manager'),
+      summary: 'Help French customers succeed.',
+      key_missions: ['Manage onboarding.'],
+      language: 'fr',
+    }],
+  }));
+  const frenchJobs = await wttj.fetch(
+    { name: 'WTTJ France', provider: 'wttj', wttj: { locale: 'fr', queries: ['Customer Success'] } },
+    frenchFetch.ctx,
+  );
+  const frenchCall = frenchFetch.jsonCalls[0];
+  if (
+    frenchCall.url === 'https://AB12CD34-dsn.algolia.net/1/indexes/wttj_jobs_production_fr/query' &&
+    frenchJobs.length === 1 &&
+    frenchJobs[0].url === 'https://www.welcometothejungle.com/fr/companies/acme/jobs/job-fr' &&
+    frenchJobs[0].language === 'fr' &&
+    frenchJobs[0].description.includes('Help French customers succeed.')
+  ) {
+    pass('wttj.fetch() uses the French Algolia index and returns French job URLs and descriptions');
+  } else {
+    fail(`wttj.fetch() French result = ${JSON.stringify({ call: frenchCall, jobs: frenchJobs })}`);
+  }
+
   if (
     happy.textCalls.length === 1 &&
     happy.textCalls[0].url === 'https://www.welcometothejungle.com/api/env' &&
@@ -219,6 +269,15 @@ try {
   }
 
   const q1 = happy.jsonCalls[0];
+  if (
+    q1.attributesToRetrieve &&
+    ['summary', 'key_missions', 'profile', 'language'].every((field) => q1.attributesToRetrieve.split(',').includes(field))
+  ) {
+    pass('wttj.fetch() requests summary, key_missions, profile and language from Algolia');
+  } else {
+    fail(`wttj.fetch() attributesToRetrieve = ${q1.attributesToRetrieve}`);
+  }
+
   if (q1.url === 'https://AB12CD34-dsn.algolia.net/1/indexes/wttj_jobs_production_en/query') {
     pass('wttj.fetch() derives the Algolia host from the fetched app id');
   } else {
@@ -248,6 +307,19 @@ try {
     pass('wttj.fetch() caps max_hits at 200 per query');
   } else {
     fail(`wttj.fetch() max_hits=500 → hitsPerPage=${capped.jsonCalls[0].hitsPerPage}`);
+  }
+
+  let badLocaleErr = '';
+  try {
+    await wttj.fetch(
+      { name: 'WTTJ', provider: 'wttj', wttj: { locale: 'de', queries: ['x'] } },
+      mkCtx(ENV_OK, () => ({ hits: [] })).ctx,
+    );
+  } catch (err) { badLocaleErr = err.message; }
+  if (badLocaleErr.includes('unsupported locale "de"')) {
+    pass('wttj.fetch() rejects unsupported locales instead of silently using English');
+  } else {
+    fail(`wttj.fetch() unsupported-locale error = ${JSON.stringify(badLocaleErr) || 'did not throw'}`);
   }
 
   let noQueriesErr = '';

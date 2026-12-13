@@ -16,6 +16,8 @@ check(src && src.dataset === WORKABLE_FEED_URL && typeof src.loadDataset === 'fu
   'SOURCES.workable reads the feed itself, restarts on resume and shares one host');
 check(src?.provider?.id === 'workable-feed' && providerForSource('workable-full') === src.provider, 'its provider is resolvable from the source name recorded in scan history');
 check(parseArgs(['node', 'scan-ats-full.mjs', '--ats', 'workable']).ats.join() === 'workable', '--ats workable is accepted');
+check(parseArgs(["node", "scan-ats-full.mjs"]).sinceDays === 90, "the default vacancy search window is 90 days");
+check(parseArgs(["node", "scan-ats-full.mjs", "--since", "7"]).sinceDays === 7, "an explicit --since value overrides the 90-day default");
 
 {
   const jobs = [{ title: 'QA Engineer', url: 'https://apply.workable.com/j/QA1' }];
